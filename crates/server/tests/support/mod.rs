@@ -2,6 +2,8 @@
 //! unused ones are allowed here rather than flagged per crate.
 #![allow(dead_code)]
 
+pub mod ws;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +42,8 @@ pub struct Limits {
     pub actions: usize,
     pub sockets_per_player: usize,
     pub sockets_per_client: usize,
+    /// Fast by default so timeout tests stay quick.
+    pub heartbeat: Heartbeat,
 }
 
 impl Default for Limits {
@@ -52,6 +56,10 @@ impl Default for Limits {
             actions: 100,
             sockets_per_player: 10,
             sockets_per_client: 10,
+            heartbeat: Heartbeat {
+                every: Duration::from_millis(100),
+                timeout: Duration::from_secs(1),
+            },
         }
     }
 }
@@ -86,10 +94,7 @@ pub async fn apps_at(limits: Limits, clients: &[SocketAddr]) -> (Vec<Router>, Ar
         chat_limiter: Arc::new(SlidingWindow::new(limits.chats, 1_000)),
         action_limiter: Arc::new(SlidingWindow::new(limits.actions, 1_000)),
         public_origin: ORIGIN.into(),
-        heartbeat: Heartbeat {
-            every: Duration::from_millis(100),
-            timeout: Duration::from_secs(1),
-        },
+        heartbeat: limits.heartbeat,
         connections: Arc::new(Connections::new(
             limits.sockets_per_player,
             limits.sockets_per_client,

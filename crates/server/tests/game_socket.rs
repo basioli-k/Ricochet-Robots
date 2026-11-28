@@ -5,100 +5,15 @@ mod support;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::Router;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use serde_json::{Value, json};
 use server::rooms::state::BIDDING_WINDOW_MS;
+use support::ws::{
+    Client, open, recv, recv_type, recv_where, recv_where_patiently, refused, request, send, serve,
+};
 use support::{CLIENT, Limits, ORIGIN, apps_at, create_room, guest};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-/// Serves `app` on a free local port.
-async fn serve(app: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
-}
-
-fn request(
-    addr: SocketAddr,
-    room: &str,
-    cookie: Option<&str>,
-    origin: &str,
-) -> tungstenite::handshake::client::Request {
-    let mut request = format!("ws://{addr}/api/rooms/{room}/ws")
-        .into_client_request()
-        .unwrap();
-    if let Some(cookie) = cookie {
-        request
-            .headers_mut()
-            .insert("cookie", cookie.parse().unwrap());
-    }
-    request
-        .headers_mut()
-        .insert("origin", origin.parse().unwrap());
-    request
-}
-
-async fn open(
-    addr: SocketAddr,
-    room: &str,
-    cookie: Option<&str>,
-    origin: &str,
-) -> Result<Client, tungstenite::Error> {
-    tokio_tungstenite::connect_async(request(addr, room, cookie, origin))
-        .await
-        .map(|(client, _)| client)
-}
-
-/// The HTTP status a refused upgrade answered with.
-async fn refused(addr: SocketAddr, room: &str, cookie: Option<&str>, origin: &str) -> u16 {
-    match open(addr, room, cookie, origin).await {
-        Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
-        other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
-    }
-}
-
-/// The next JSON message matching `wanted`, skipping control frames and
-/// other messages; fails if none arrives within 2 s overall.
-async fn recv_where(client: &mut Client, wanted: impl Fn(&Value) -> bool) -> Value {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let frame = tokio::time::timeout_at(deadline, client.next())
-            .await
-            .expect("the message within 2 s")
-            .expect("the socket is open")
-            .unwrap();
-        if let Message::Text(text) = frame {
-            let message = serde_json::from_str(&text).unwrap();
-            if wanted(&message) {
-                return message;
-            }
-        }
-    }
-}
-
-/// The next JSON message.
-async fn recv(client: &mut Client) -> Value {
-    recv_where(client, |_| true).await
-}
-
-/// The next message of type `kind`.
-async fn recv_type(client: &mut Client, kind: &str) -> Value {
-    recv_where(client, |m| m["type"] == kind).await
-}
-
-async fn send(client: &mut Client, message: Value) {
-    client
-        .send(Message::Text(message.to_string().into()))
-        .await
-        .unwrap();
-}
 
 struct Table {
     addr: SocketAddr,
@@ -404,20 +319,4 @@ async fn a_second_socket_keeps_the_player_in_the_room() {
     send(&mut second, json!({ "type": "chat", "text": "still here" })).await;
     let next = recv_where(&mut ana, |m| m["type"] == "chat" || m["type"] == "left").await;
     assert_eq!(next["type"], "chat");
-}
-
-/// Like `recv_where`, without its 2 s deadline (the caller sets one).
-async fn recv_where_patiently(client: &mut Client, wanted: impl Fn(&Value) -> bool) -> Value {
-    loop {
-        match client.next().await {
-            Some(Ok(Message::Text(text))) => {
-                let message: Value = serde_json::from_str(&text).unwrap();
-                if wanted(&message) {
-                    return message;
-                }
-            }
-            Some(Ok(_)) => {}
-            other => panic!("the socket ended: {other:?}"),
-        }
-    }
 }
