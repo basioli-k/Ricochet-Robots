@@ -35,8 +35,8 @@ fn roomy() -> Limits {
         actions: 1_000,
         sockets_per_player: 4,
         sockets_per_client: 10_000,
-        // The production heartbeat: sockets wait idle while the rest of
-        // the crowd signs in, which a test-fast timeout would cut off.
+        // The production heartbeat: a client only answers pings while it is
+        // being read, and early sockets sit unread while the crowd signs in.
         heartbeat: Heartbeat::default(),
     }
 }
@@ -221,6 +221,19 @@ async fn fifty_rooms_play_in_parallel_without_crossing() {
                     .map(|b| b["player"].as_str().unwrap().to_owned())
                     .collect();
                 assert_eq!(bidders, ids, "room {r} saw only its own players");
+            }
+            // Chat stays in the room too.
+            for player in &mut players {
+                send(
+                    &mut player.socket,
+                    json!({ "type": "chat", "text": format!("room {r}") }),
+                )
+                .await;
+            }
+            for player in &mut players {
+                for line in collect(player, "chat", SEATS).await {
+                    assert_eq!(line["text"], format!("room {r}"));
+                }
             }
             players
         }));
